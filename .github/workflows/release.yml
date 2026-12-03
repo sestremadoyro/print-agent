@@ -1,0 +1,57 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Comprobar el tag
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "El tag debe tener la forma vX.Y.Z (recibido: $GITHUB_REF_NAME)"
+            exit 1
+          fi
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
+      - name: Vet y pruebas
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go vet ./...
+          GOOS=linux go vet ./...
+          go test -race ./...
+
+      - name: Compilar
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          for arch in amd64 386; do
+            GOOS=windows GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+              -o "dist/print-agent-windows-${arch}.exe" ./cmd/print-agent
+          done
+
+      - name: Firmar y armar latest.json
+        env:
+          PRINT_AGENT_SIGNING_KEY: ${{ secrets.PRINT_AGENT_SIGNING_KEY }}
+        run: go run ./tools/release manifest -version "$VERSION" -dir dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
